@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from dateutil import parser as dt_parser
@@ -80,6 +80,41 @@ def _utc_naive_or_none(value: Any) -> datetime | None:
     elif not isinstance(value, datetime):
         return None
     return _utc_naive(value)
+
+
+def _release_noon_utc(media: Media) -> datetime | None:
+    """Noon UTC on the title's release / air date (naive UTC), or None.
+    Noon keeps the same calendar day across the usual timezones."""
+    raw = (getattr(media, "release_date", None) or "").strip()
+    try:
+        day = date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+    return datetime(day.year, day.month, day.day, 12, 0, 0)
+
+
+def mdblist_watched_at(media: Media, watched_at: datetime | None) -> datetime | None:
+    """The watched_at to send MDBList for a play, or None to not send it.
+
+    MDBList stamps a watch pushed without watched_at with the time it
+    received it, so every unknown-date watch landed on the push day (and then
+    came back to Scrob as a new, dated play). An undated watch is sent dated
+    on the title's release / air date instead; with no such date it is not
+    sent at all."""
+    if watched_at is not None:
+        return watched_at
+    return _release_noon_utc(media)
+
+
+def _is_undated_push_echo(media: Media, watched_at: datetime, prior: list[datetime | None]) -> bool:
+    """A pulled play is MDBList echoing back an undated Scrob watch that
+    mdblist_watched_at sent on the release date."""
+    release = _release_noon_utc(media)
+    return (
+        release is not None
+        and any(existing_at is None for existing_at in prior)
+        and watched_at.date() == release.date()
+    )
 
 
 def _iso_utc(value: datetime | None) -> str:
@@ -499,7 +534,7 @@ async def _import_watched(
                         # Without this, every pull would re-add it.
                         is_duplicate = bool(prior)
                     else:
-                        is_duplicate = any(
+                        is_duplicate = _is_undated_push_echo(media, watched_at, prior) or any(
                             existing_at is not None and abs(watched_at - existing_at) <= dedup_window
                             for existing_at in prior
                         )
@@ -927,9 +962,10 @@ async def run_mdblist_push(user_id: int, job_id: int) -> None:
 
             for media_id, watched_at in watched_rows:
                 media = media_by_id.get(media_id)
+                push_at = mdblist_watched_at(media, watched_at) if media else None
                 item = (
-                    _payload_item(media, show=shows_by_id.get(media.show_id), watched_at=watched_at)
-                    if media
+                    _payload_item(media, show=shows_by_id.get(media.show_id), watched_at=push_at)
+                    if media and push_at is not None
                     else None
                 )
                 if item:

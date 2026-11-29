@@ -1537,7 +1537,7 @@ async def _fan_out_changes_to_other_connections(
 
     if (push_mdblist_watched or push_mdblist_ratings or push_mdblist_collection) and all_changed_ids:
         from core import mdblist as mdblist_client
-        from routers.mdblist import _empty_payload, _merge_show_entries, _payload_item, _rating_removal_item
+        from routers.mdblist import _empty_payload, _merge_show_entries, _payload_item, _rating_removal_item, mdblist_watched_at
 
         mdblist_media_by_id = media_by_id
 
@@ -1547,13 +1547,12 @@ async def _fan_out_changes_to_other_connections(
             watched_payload = _empty_payload()
             for media_id in new_watched_ids:
                 media = mdblist_media_by_id.get(media_id)
+                push_at = (
+                    mdblist_watched_at(media, watched_at_by_media.get(media_id, utcnow())) if media else None
+                )
                 item = (
-                    _payload_item(
-                        media,
-                        show=shows_by_id.get(media.show_id),
-                        watched_at=watched_at_by_media.get(media_id, utcnow()),
-                    )
-                    if media
+                    _payload_item(media, show=shows_by_id.get(media.show_id), watched_at=push_at)
+                    if push_at is not None
                     else None
                 )
                 if item:

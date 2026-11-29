@@ -845,6 +845,59 @@ class ImportWatchedUndatedTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(changed, set())
 
 
+class UndatedWatchPushDateTests(unittest.TestCase):
+    def test_dated_watch_is_sent_as_is(self) -> None:
+        from routers.mdblist import mdblist_watched_at
+
+        at = datetime(2024, 5, 1, 21, 30)
+        self.assertEqual(mdblist_watched_at(SimpleNamespace(release_date="2011-03-31"), at), at)
+
+    def test_undated_watch_is_sent_on_release_date(self) -> None:
+        """MDBList dates a watch pushed without watched_at "now", which piled
+        every unknown-date watch onto the push day."""
+        from routers.mdblist import mdblist_watched_at
+
+        self.assertEqual(
+            mdblist_watched_at(SimpleNamespace(release_date="2011-03-31"), None),
+            datetime(2011, 3, 31, 12, 0, 0),
+        )
+
+    def test_undated_watch_without_release_date_is_not_sent(self) -> None:
+        from routers.mdblist import mdblist_watched_at
+
+        for release_date in (None, "", "TBA"):
+            with self.subTest(release_date=release_date):
+                self.assertIsNone(mdblist_watched_at(SimpleNamespace(release_date=release_date), None))
+
+
+class ImportWatchedUndatedEchoTests(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, watched_at: str, existing_rows: list):
+        from routers.mdblist import _import_watched
+
+        async def fake_resolve_media(db, kind, entry, api_key, external_cache):
+            return SimpleNamespace(id=1, release_date="2011-03-31")
+
+        payload = {"movies": [{"ids": {"tmdb": 100}, "watched_at": watched_at}], "episodes": []}
+        stats = {"watched": 0, "skipped": 0, "errors": 0}
+        db = _WatchedFakeSessionWithHistory(existing_rows)
+        with patch("routers.mdblist._resolve_media", side_effect=fake_resolve_media):
+            await _import_watched(db, user_id=35, payload=payload, api_key=None, external_cache={}, stats=stats)
+        return db, stats
+
+    async def test_release_date_echo_of_an_undated_watch_is_skipped(self) -> None:
+        db, stats = await self._run("2011-03-31T12:00:00.000Z", [(1, None)])
+        self.assertEqual(db.added, [])
+        self.assertEqual(stats["skipped"], 1)
+
+    async def test_release_date_play_is_imported_when_scrob_has_no_undated_watch(self) -> None:
+        db, _ = await self._run("2011-03-31T12:00:00.000Z", [])
+        self.assertEqual(len(db.added), 1)
+
+    async def test_other_dated_play_is_still_imported_next_to_an_undated_watch(self) -> None:
+        db, _ = await self._run("2024-05-01T21:30:00.000Z", [(1, None)])
+        self.assertEqual(len(db.added), 1)
+
+
 class ImportWatchedSkipsShowRollupTests(unittest.IsolatedAsyncioTestCase):
     async def test_shows_entries_are_not_imported_as_watch_events(self) -> None:
         """Regression test: MDBList's /sync/watched "shows" entries are rollup

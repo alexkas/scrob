@@ -214,7 +214,7 @@ async def _push_watch_state(
 
     if push_mdblist:
         from core import mdblist as mdblist_client
-        from routers.mdblist import _empty_payload, _merge_show_entries, _payload_item
+        from routers.mdblist import _empty_payload, _merge_show_entries, _payload_item, mdblist_watched_at
 
         mdblist_payload = _empty_payload()
         media_result = await db.execute(select(Media).where(Media.id.in_(media_ids)))
@@ -228,11 +228,13 @@ async def _push_watch_state(
             if is_unmapped_tvdb_episode(media):
                 continue
             show = mdblist_shows_by_id.get(media.show_id)
-            item = (
-                _payload_item(media, show=show, watched_at=resolved_watched_at.get(media.id, utcnow()))
-                if watched
-                else _payload_item(media, show=show)
-            )
+            if watched:
+                # An "Unknown" date resolves to None here; MDBList would date
+                # that "now", so mdblist_watched_at sends the release date.
+                push_at = mdblist_watched_at(media, resolved_watched_at.get(media.id, utcnow()))
+                item = _payload_item(media, show=show, watched_at=push_at) if push_at is not None else None
+            else:
+                item = _payload_item(media, show=show)
             if item:
                 mdblist_payload[item[0]].append(item[1])
         mdblist_payload["shows"] = _merge_show_entries(mdblist_payload["shows"])
