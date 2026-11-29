@@ -16,6 +16,8 @@ class ExternalLinkSchemaTests(unittest.TestCase):
             "https://web.stremio.com/#/detail/{type}/{imdb_id}",
             "https://mdblist.com/{type}/{imdb_id}",
             "https://example.com/{tmdb_id}?tvdb={tvdb_id}",
+            "https://mdblist.com/{type:movie|show}/{imdb_id}",
+            "https://www.themoviedb.org/{type:movie|tv}/{tmdb_id}",
         ):
             with self.subTest(template=template):
                 self.assertEqual(ExternalLink(label="X", url_template=template).url_template, template)
@@ -37,6 +39,17 @@ class ExternalLinkSchemaTests(unittest.TestCase):
     def test_rejects_unknown_placeholder(self) -> None:
         with self.assertRaisesRegex(ValidationError, r"\{show_id\}"):
             ExternalLink(label="X", url_template="https://example.com/{show_id}")
+
+    def test_rejects_malformed_type_mapping(self) -> None:
+        for template in (
+            "https://example.com/{type:movie}/{imdb_id}",
+            "https://example.com/{type:movie|}/{imdb_id}",
+            "https://example.com/{type:a|b|c}/{imdb_id}",
+            "https://example.com/{type:mo/vie|show}/{imdb_id}",
+            "https://example.com/{kind:movie|show}/{imdb_id}",
+        ):
+            with self.subTest(template=template), self.assertRaises(ValidationError):
+                ExternalLink(label="X", url_template=template)
 
     def test_rejects_blank_label(self) -> None:
         with self.assertRaises(ValidationError):

@@ -122,6 +122,10 @@ class TotpBackupCodesResponse(BaseModel):
     codes: list[TotpBackupCodeItem]
 
 EXTERNAL_LINK_PLACEHOLDERS = ("imdb_id", "tmdb_id", "tvdb_id", "type")
+# {type:<movie word>|<show word>} - for sites that don't use Stremio's
+# movie/series naming, e.g. MDBList's {type:movie|show} or TMDB's {type:movie|tv}.
+# Each word is a URL path segment: letters, digits, "-", "_" or ".".
+_EXTERNAL_LINK_TYPE_MAP = re.compile(r"type:[A-Za-z0-9._-]+\|[A-Za-z0-9._-]+")
 MAX_EXTERNAL_LINKS = 20
 # Schemes that run or embed content in the page instead of navigating away.
 _BLOCKED_LINK_SCHEMES = {"javascript", "data", "vbscript", "file", "blob"}
@@ -129,8 +133,9 @@ _BLOCKED_LINK_SCHEMES = {"javascript", "data", "vbscript", "file", "blob"}
 
 class ExternalLink(BaseModel):
     """A custom badge on movie/show pages. url_template may use the
-    {imdb_id}, {tmdb_id}, {tvdb_id} and {type} placeholders; a link whose
-    placeholder has no value on a page is skipped there."""
+    {imdb_id}, {tmdb_id}, {tvdb_id} and {type} placeholders, plus
+    {type:<movie>|<show>} to spell the type the way the target site does;
+    a link whose placeholder has no value on a page is skipped there."""
     label: str = Field(min_length=1, max_length=40)
     url_template: str = Field(min_length=1, max_length=500)
 
@@ -149,11 +154,16 @@ class ExternalLink(BaseModel):
             raise ValueError("URL must start with a scheme, e.g. https:// or stremio://")
         if match.group(1).lower() in _BLOCKED_LINK_SCHEMES:
             raise ValueError(f"{match.group(1)}: links are not allowed")
-        unknown = set(re.findall(r"\{([^{}]*)\}", value)) - set(EXTERNAL_LINK_PLACEHOLDERS)
+        unknown = {
+            name
+            for name in re.findall(r"\{([^{}]*)\}", value)
+            if name not in EXTERNAL_LINK_PLACEHOLDERS and not _EXTERNAL_LINK_TYPE_MAP.fullmatch(name)
+        }
         if unknown:
             raise ValueError(
                 "Unknown placeholder " + ", ".join(f"{{{name}}}" for name in sorted(unknown))
-                + ". Use " + ", ".join(f"{{{name}}}" for name in EXTERNAL_LINK_PLACEHOLDERS) + "."
+                + ". Use " + ", ".join(f"{{{name}}}" for name in EXTERNAL_LINK_PLACEHOLDERS)
+                + " or {type:movie|show}."
             )
         return value
 

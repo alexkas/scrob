@@ -23,6 +23,9 @@ export interface ResolvedExternalLink {
 
 export const EXTERNAL_LINK_PLACEHOLDERS = ["imdb_id", "tmdb_id", "tvdb_id", "type"] as const;
 
+// {type:movie|show} - same shape the backend accepts (schemas._EXTERNAL_LINK_TYPE_MAP).
+const TYPE_MAP = /^type:([A-Za-z0-9._-]+)\|([A-Za-z0-9._-]+)$/;
+
 // Same block list as the backend - re-checked here so a bad row in the
 // database can never become a script link.
 const BLOCKED_SCHEMES = new Set(["javascript", "data", "vbscript", "file", "blob"]);
@@ -48,7 +51,9 @@ export function resolveExternalLinks(
     if (!link?.label || !link?.url_template) continue;
     let missing = false;
     const href = link.url_template.replace(/\{([^{}]*)\}/g, (_, name: string) => {
-      const value = values[name];
+      // {type:<movie>|<show>}: the site's own words for the two types.
+      const typeMap = TYPE_MAP.exec(name);
+      const value = typeMap ? typeMap[ids.type === "movie" ? 1 : 2] : values[name];
       if (value == null) {
         missing = true;
         return "";

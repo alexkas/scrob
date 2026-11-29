@@ -479,8 +479,11 @@ try {
               <code class="text-zinc-300">{"{imdb_id}"}</code>, <code class="text-zinc-300">{"{tmdb_id}"}</code>,
               <code class="text-zinc-300">{"{tvdb_id}"}</code> (shows only) and
               <code class="text-zinc-300">{"{type}"}</code> (<code class="text-zinc-300">movie</code> or <code class="text-zinc-300">series</code>).
+              For a site that names them differently, use <code class="text-zinc-300">{"{type:movie|show}"}</code>:
+              the word before <code class="text-zinc-300">|</code> on movie pages, the one after on show pages.
               A link is hidden on pages missing one of its values.
-              Example: <code class="text-zinc-300 break-all">{"stremio:///detail/{type}/{imdb_id}"}</code>
+              Examples: <code class="text-zinc-300 break-all">{"stremio:///detail/{type}/{imdb_id}"}</code>,
+              <code class="text-zinc-300 break-all">{"https://mdblist.com/{type:movie|show}/{imdb_id}"}</code>
             </p>
             <div id="external-links-list" class="space-y-2 mt-4">
               {(settings.external_links ?? []).map((link) => (
