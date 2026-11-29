@@ -65,6 +65,23 @@ def _utc_naive(value: Any) -> datetime:
     return parsed
 
 
+def _utc_naive_or_none(value: Any) -> datetime | None:
+    """Like _utc_naive, but a missing or unparseable timestamp stays None
+    instead of becoming "now". MDBList omits watched_at for plays it has no
+    date for; stamping those with the import time dumped every undated item
+    into today's history."""
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            dt_parser.isoparse(value)
+        except (TypeError, ValueError):
+            return None
+    elif not isinstance(value, datetime):
+        return None
+    return _utc_naive(value)
+
+
 def _iso_utc(value: datetime | None) -> str:
     value = value or utcnow()
     if value.tzinfo is None:
@@ -473,11 +490,20 @@ async def _import_watched(
                     if not media:
                         stats["skipped"] += 1
                         continue
-                    watched_at = _utc_naive(entry.get("watched_at") or entry.get("last_watched_at"))
-                    if any(
-                        existing_at is not None and abs(watched_at - existing_at) <= dedup_window
-                        for existing_at in existing.get(media.id, [])
-                    ):
+                    watched_at = _utc_naive_or_none(entry.get("watched_at") or entry.get("last_watched_at"))
+                    prior = existing.get(media.id, [])
+                    if watched_at is None:
+                        # An undated play carries nothing that could tell it
+                        # apart from a watch we already have, so it only adds
+                        # information when the title has no watch at all.
+                        # Without this, every pull would re-add it.
+                        is_duplicate = bool(prior)
+                    else:
+                        is_duplicate = any(
+                            existing_at is not None and abs(watched_at - existing_at) <= dedup_window
+                            for existing_at in prior
+                        )
+                    if is_duplicate:
                         stats["skipped"] += 1
                         continue
                     event = WatchEvent(

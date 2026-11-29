@@ -806,6 +806,45 @@ class ImportWatchedDedupWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changed, {1})
 
 
+class ImportWatchedUndatedTests(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, entry: dict, existing_rows: list):
+        from routers.mdblist import _import_watched
+
+        async def fake_resolve_media(db, kind, entry, api_key, external_cache):
+            return SimpleNamespace(id=1)
+
+        payload = {"movies": [entry], "episodes": []}
+        stats = {"watched": 0, "skipped": 0, "errors": 0}
+        db = _WatchedFakeSessionWithHistory(existing_rows)
+        with patch("routers.mdblist._resolve_media", side_effect=fake_resolve_media):
+            changed = await _import_watched(
+                db, user_id=35, payload=payload, api_key=None, external_cache={}, stats=stats
+            )
+        return db, stats, changed
+
+    async def test_undated_watch_is_imported_with_unknown_date(self) -> None:
+        """MDBList omits watched_at for plays it has no date for. Those must
+        land as unknown-date watches, not be stamped with the import time."""
+        db, stats, changed = await self._run({"ids": {"tmdb": 100}}, [])
+        self.assertEqual(stats["errors"], 0)
+        self.assertEqual(len(db.added), 1)
+        self.assertIsNone(db.added[0].watched_at)
+        self.assertEqual(changed, {1})
+
+    async def test_unparseable_watched_at_is_unknown_date(self) -> None:
+        db, stats, _ = await self._run({"ids": {"tmdb": 100}, "watched_at": "not-a-date"}, [])
+        self.assertEqual(stats["errors"], 0)
+        self.assertIsNone(db.added[0].watched_at)
+
+    async def test_undated_watch_is_skipped_when_title_already_watched(self) -> None:
+        """Re-pulling the same undated play must not add it again."""
+        for existing in ([(1, None)], [(1, datetime(2026, 8, 1, 12, 0, 0))]):
+            db, stats, changed = await self._run({"ids": {"tmdb": 100}}, existing)
+            self.assertEqual(db.added, [])
+            self.assertEqual(stats["skipped"], 1)
+            self.assertEqual(changed, set())
+
+
 class ImportWatchedSkipsShowRollupTests(unittest.IsolatedAsyncioTestCase):
     async def test_shows_entries_are_not_imported_as_watch_events(self) -> None:
         """Regression test: MDBList's /sync/watched "shows" entries are rollup
