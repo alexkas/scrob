@@ -58,6 +58,8 @@ class MediaServerConnection(Base):
     # Poster URL template applied to every IMDb-keyed Stremio library item, e.g.
     # an OpenPosterDB URL with "{imdb}". Contains an API key: never log or echo it.
     stremio_poster_template    : Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    scrobble_percent   : Mapped[int] = mapped_column(Integer, nullable=False, default=90, server_default="90")
+    stremio_pending_pull_ids   : Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     # Plex watchlist ↔ Scrob list sync (Plex connections only)
     plex_sync_watchlist : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

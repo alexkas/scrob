@@ -9,10 +9,13 @@ from contextlib import asynccontextmanager
 from sqlalchemy.ext.asyncio import AsyncSession
 from db import engine, Base
 import models # noqa: F401
-from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar
+from routers import webhooks, media, history, ratings, sync, shows, auth, lists, oidc, profile, trakt, simkl, wetrakr, mdblist, bingebase, comments, admin, compat, export, yamtrack, calendar, saved_filters, external_ratings
 
 from core.access_log import install as install_access_log_redaction
 install_access_log_redaction()
+
+from core.dns_compat import install as install_dns_compat
+install_dns_compat()
 
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -22,6 +25,7 @@ from core.limiter import limiter
 from sqlalchemy import or_, select, update, delete
 from models.sync import SyncJob, SyncStatus
 from core.job_retention import prune_old_sync_jobs
+from core import tmdb
 from models.base import CollectionSource
 from models.playback_session import PlaybackSession
 
@@ -790,6 +794,7 @@ async def lifespan(app: FastAPI):
         except Exception:
             await db.rollback()
 
+    tmdb.init_client()
     scheduler_task = asyncio.create_task(_auto_sync_scheduler())
     watchlist_task = asyncio.create_task(_watchlist_poller())
     manual_session_task = asyncio.create_task(_manual_session_completer())
@@ -830,6 +835,7 @@ async def lifespan(app: FastAPI):
         await show_metadata_task
     except asyncio.CancelledError:
         pass
+    await tmdb.close_client()
 
 from core.config import settings
 from core.timeutil import utcnow
@@ -889,6 +895,8 @@ app.include_router(admin.router, prefix="/admin", tags=["admin"])
 app.include_router(export.router, prefix="/export", tags=["export"])
 app.include_router(yamtrack.router, prefix="/yamtrack", tags=["yamtrack"])
 app.include_router(calendar.router, prefix="/calendar", tags=["calendar"])
+app.include_router(external_ratings.router, prefix="/external-ratings", tags=["external-ratings"])
+app.include_router(saved_filters.router, prefix="/saved-filters", tags=["saved-filters"])
 app.include_router(compat.router, tags=["compat"])
 
 @app.get("/health")
