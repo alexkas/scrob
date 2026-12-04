@@ -1889,6 +1889,8 @@
   "conn_trakt_community_comments_hint": "Afficher les commentaires publics de Trakt (pas les vôtres) sur les pages des films, séries, saisons et épisodes.",
   "conn_playback_events": "Événements de lecture",
   "conn_watchlist": "Liste à voir",
+  "conn_stremio_library_watchlist": "Bibliothèque ↔ liste à voir",
+  "conn_stremio_library_watchlist_hint": "La bibliothèque Stremio suit la liste à voir de Scrob au lieu de la collection. L'activer désactive les cases de collection.",
   "conn_tmdb_required_for_sync": "Le jeton d’accès en lecture TMDB est nécessaire pour la synchronisation",
   "conn_pull_watched_ratings_from": "Récupérer l’historique de visionnage et les notes depuis {name}",
   "conn_sync_library_title": "Synchroniser la bibliothèque, l’état de visionnage et la progression de lecture de {service}",

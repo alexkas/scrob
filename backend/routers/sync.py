@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import logging
 import re
 from typing import Any
@@ -3773,6 +3774,7 @@ async def _apply_local_watchlist_changes(
     plan,
     remote_by_key: dict[str, dict],
     tmdb_api_key: str | None,
+    service: str = "Plex",
 ) -> set[str]:
     """Apply the plan's local side. Returns the keys actually present
     afterwards: an import that failed stays out, so the baseline never
@@ -3782,7 +3784,7 @@ async def _apply_local_watchlist_changes(
     applied = set(local_by_key)
 
     if plan.add_local and not tmdb_api_key:
-        print("  Warning: skipping Plex watchlist imports - no TMDB API key configured")
+        print(f"  Warning: skipping {service} watchlist imports - no TMDB API key configured")
     elif plan.add_local:
         if not watchlist:
             watchlist = await get_or_create_watchlist(db, user_id)
@@ -3859,7 +3861,7 @@ async def _apply_local_watchlist_changes(
                     )
                 applied.add(key)
             except Exception as exc:
-                print(f"  Warning: failed to import Plex watchlist item {key}: {exc}")
+                print(f"  Warning: failed to import {service} watchlist item {key}: {exc}")
 
     if plan.remove_local and watchlist:
         remove_ids = [local_by_key[key][0] for key in plan.remove_local if key in local_by_key]
@@ -5880,6 +5882,300 @@ async def run_stremio_sync(
         )
 
 
+def _stremio_watchlist_mode(conn) -> bool:
+    """MediaServerConnection.stremio_watchlist_mode, tolerant of the stand-in
+    connection objects the push helpers are also called with."""
+    return bool(getattr(conn, "stremio_watchlist_mode", False))
+
+
+# (type, Stremio content id) -> TMDB id for the library ↔ watchlist reconcile.
+# An id never changes what it points at, so this only saves TMDB lookups
+# between runs; it is rebuilt after a restart.
+_stremio_watchlist_tmdb_cache: dict[tuple[str, str], int] = {}
+
+
+def _stremio_watchlist_items(remote_items: list[dict]) -> list[dict]:
+    """The movies and series in the Stremio library proper. Removed items and
+    temp placeholders (something played but never added) are not in it."""
+    return [
+        item
+        for item in remote_items
+        if isinstance(item, dict)
+        and str(item.get("type") or "") in ("movie", "series")
+        and _stremio_valid_content_id(item.get("_id"))
+        and not item.get("removed")
+        and not item.get("temp")
+    ]
+
+
+async def _stremio_watchlist_remote_map(
+    db: AsyncSession,
+    user_id: int,
+    items: list[dict],
+    tmdb_api_key: str | None,
+) -> tuple[dict[str, dict], set[str]]:
+    """Typed key -> Stremio library item, plus the content ids that could not
+    be mapped to TMDB (a failed lookup must not read as a removal)."""
+    records = [
+        {"content_id": str(item["_id"]), "content_type": str(item["type"])}
+        for item in items
+        if (str(item["type"]), str(item["_id"])) not in _stremio_watchlist_tmdb_cache
+    ]
+    if records and tmdb_api_key:
+        resolved = await _resolve_nuvio_tmdb_ids(
+            records, db, user_id, tmdb_api_key, source=CollectionSource.stremio,
+        )
+        for record in records:
+            tmdb_id = resolved.get(record["content_id"])
+            if tmdb_id is not None:
+                _stremio_watchlist_tmdb_cache[(record["content_type"], record["content_id"])] = tmdb_id
+
+    remote_by_key: dict[str, dict] = {}
+    unresolved: set[str] = set()
+    for item in items:
+        content_type, content_id = str(item["type"]), str(item["_id"])
+        tmdb_id = _stremio_watchlist_tmdb_cache.get((content_type, content_id))
+        if tmdb_id is None:
+            unresolved.add(content_id)
+            continue
+        key = media_key("movie" if content_type == "movie" else "show", tmdb_id)
+        remote_by_key.setdefault(key, {**item, "title": str(item.get("name") or "")})
+    return remote_by_key, unresolved
+
+
+def _stremio_step_mtime(existing: dict | None, now: str) -> str:
+    """Stremio orders the library and Continue Watching by _mtime. A library
+    flag change steps the existing _mtime by 1 ms, as _push_stremio_connection
+    does, so other clients pull it without the row jumping to the top."""
+    existing_ms = _stremio_epoch_ms(existing.get("_mtime")) if existing else None
+    if existing_ms is None:
+        return now
+    return datetime.fromtimestamp(
+        (existing_ms + 1) / 1000, tz=timezone.utc
+    ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+async def _stremio_watchlist_add_changes(
+    db: AsyncSession,
+    conn: MediaServerConnection,
+    keys: list[str],
+    local_by_key: dict[str, tuple[int, str]],
+    remote_by_id: dict[str, dict],
+    tmdb_api_key: str | None,
+    now: str,
+) -> tuple[list[dict], set[str]]:
+    """Library items to write so `keys` are in the Stremio library, plus the
+    keys that could not be (no IMDb id to key the item by)."""
+    media_ids = [local_by_key[key][0] for key in keys if key in local_by_key]
+    media_rows = (
+        await _select_in_chunks(db, lambda chunk: select(Media).where(Media.id.in_(chunk)), media_ids)
+        if media_ids
+        else []
+    )
+    media_by_id = {media.id: media for media in media_rows}
+    series_tmdb_ids = [
+        media.tmdb_id for media in media_rows
+        if media.media_type == MediaType.series and media.tmdb_id is not None
+    ]
+    shows_by_tmdb: dict[int, Show] = {}
+    if series_tmdb_ids:
+        shows = await _select_in_chunks(
+            db, lambda chunk: select(Show).where(Show.tmdb_id.in_(chunk)), series_tmdb_ids,
+        )
+        shows_by_tmdb = {show.tmdb_id: show for show in shows if show.tmdb_id is not None}
+    await _ensure_nuvio_imdb_ids(media_rows, {}, tmdb_api_key, shows_by_tmdb)
+
+    changes: list[dict] = []
+    failed: set[str] = set()
+    added_at = datetime.now(timezone.utc)
+    for key in keys:
+        media = media_by_id.get(local_by_key.get(key, (None, None))[0])
+        if media is None:
+            failed.add(key)
+            continue
+        show = shows_by_tmdb.get(media.tmdb_id) if media.media_type == MediaType.series else None
+        record = _nuvio_library_item(media, added_at, show)
+        # Stremio keys an item by whichever catalog added it: IMDb or tmdb:<id>.
+        candidate_ids = [
+            content_id
+            for content_id in ((record or {}).get("content_id"), f"tmdb:{media.tmdb_id}")
+            if content_id
+        ]
+        existing = next((remote_by_id[cid] for cid in candidate_ids if cid in remote_by_id), None)
+        if existing is not None:
+            candidate = dict(existing)
+        elif record is not None:
+            candidate = _stremio_new_library_item(
+                record, now, poster_template=getattr(conn, "stremio_poster_template", None),
+            )
+        else:
+            logger.warning(
+                "Stremio watchlist: no IMDb id for %s (%s), so it can't be added to the library yet",
+                key, media.title,
+            )
+            failed.add(key)
+            continue
+        candidate["removed"] = False
+        candidate["temp"] = False
+        candidate.setdefault("state", _stremio_default_state())
+        candidate["_mtime"] = _stremio_step_mtime(existing, now)
+        changes.append(candidate)
+    return changes, failed
+
+
+def _stremio_watchlist_remove_change(item: dict, now: str) -> dict:
+    """Take an item out of the Stremio library. One with a resume point stays
+    a temp placeholder, which keeps it in Continue Watching - the same state
+    Stremio gives something played without being added."""
+    candidate = dict(item)
+    state = candidate.get("state") if isinstance(candidate.get("state"), dict) else {}
+    try:
+        resumable = int(state.get("timeOffset") or 0) > 0
+    except (TypeError, ValueError):
+        resumable = False
+    candidate["removed"] = True
+    candidate["temp"] = resumable
+    candidate["_mtime"] = _stremio_step_mtime(item, now)
+    return candidate
+
+
+async def _reconcile_stremio_watchlist(user_id: int, connection_id: int, tmdb_api_key: str | None) -> dict[str, int]:
+    """Reconcile the Stremio library with the native Scrob watchlist in both
+    directions, against this connection's baseline (semantics in
+    core/watchlist_reconcile.py), the same way the Plex watchlist is.
+
+    The pull job and the full push job both call this and it honors both
+    direction flags itself. Never raises: a failure logs a warning and keeps
+    the baseline, so the next run retries. Runs in its own session, like
+    _reconcile_plex_watchlist."""
+    stats = {"added": 0, "removed": 0, "pushed_added": 0, "pushed_removed": 0}
+    async_session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with async_session() as db:
+        conn = await db.get(MediaServerConnection, connection_id)
+        if not conn or conn.type != "stremio":
+            return stats
+        pull_enabled = bool(conn.stremio_sync_watchlist)
+        push_enabled = bool(conn.stremio_push_watchlist)
+        if not (pull_enabled or push_enabled):
+            return stats
+
+        stremio_lock = _stremio_push_locks.setdefault(conn.id, asyncio.Lock())
+        async with watchlist_lock(user_id), stremio_lock:
+            try:
+                # Re-read: a concurrent job may have reconciled while we waited.
+                baseline = (
+                    await db.execute(
+                        select(MediaServerConnection.stremio_watchlist_synced_keys).where(
+                            MediaServerConnection.id == conn.id
+                        )
+                    )
+                ).scalar_one_or_none()
+
+                remote_items = await stremio.datastore_get(conn.token, all_items=True)
+                remote_by_id = {
+                    str(item.get("_id")): item for item in remote_items if item.get("_id")
+                }
+                library_items = _stremio_watchlist_items(remote_items)
+                remote_by_key, unresolved = await _stremio_watchlist_remote_map(
+                    db, user_id, library_items, tmdb_api_key,
+                )
+                logger.info(
+                    "Stremio watchlist reconcile for connection %s: %d library item(s), %d unmatched",
+                    conn.id, len(library_items), len(unresolved),
+                )
+
+                watchlist, local_by_key = await _load_local_watchlist_state(db, user_id)
+                if watchlist is None and baseline is not None:
+                    # Gone with "clear all lists": every baseline key would
+                    # otherwise read as a local deletion and empty the library.
+                    baseline = None
+
+                plan = plan_watchlist_reconcile(
+                    local_by_key.keys(),
+                    remote_by_key.keys(),
+                    baseline,
+                    pull_enabled=pull_enabled,
+                    push_enabled=push_enabled,
+                )
+                if plan.suppressed:
+                    logger.warning(
+                        "Stremio watchlist reconcile suppressed for connection %s: %s. Not acting on a "
+                        "fetch that may be truncated. If the removals are real, remove the items from the "
+                        "watchlist in Scrob, or toggle watchlist sync off and on to rebuild the baseline.",
+                        conn.id, plan.suppressed_reason,
+                    )
+                    return stats
+                if unresolved and plan.remove_local:
+                    # An item whose id didn't resolve this run is missing from
+                    # remote_by_key, so it would read as removed in Stremio.
+                    logger.warning(
+                        "Stremio watchlist: %d library item(s) could not be matched to TMDB, so no "
+                        "removals are taken from Stremio this run: %s",
+                        len(unresolved), ", ".join(sorted(unresolved)[:20]),
+                    )
+                    plan = dataclasses.replace(plan, remove_local=frozenset())
+
+                applied_local = await _apply_local_watchlist_changes(
+                    db, user_id, watchlist, local_by_key, plan, remote_by_key, tmdb_api_key,
+                    service="Stremio",
+                )
+                await db.flush()
+
+                now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                failed_add: set[str] = set()
+                failed_remove: set[str] = set()
+                changes: list[dict] = []
+                if plan.push_add:
+                    add_changes, failed_add = await _stremio_watchlist_add_changes(
+                        db, conn, sorted(plan.push_add), local_by_key, remote_by_id, tmdb_api_key, now,
+                    )
+                    changes.extend(add_changes)
+                for key in sorted(plan.push_remove):
+                    keyed = remote_by_key.get(key)
+                    # The untouched remote item, not the copy with "title" added.
+                    item = remote_by_id.get(str(keyed["_id"])) if keyed else None
+                    if item is not None:
+                        changes.append(_stremio_watchlist_remove_change(item, now))
+                try:
+                    for start in range(0, len(changes), BATCH_SIZE):
+                        await stremio.datastore_put(conn.token, changes[start : start + BATCH_SIZE])
+                except Exception as exc:
+                    logger.warning("Stremio watchlist push failed for connection %s: %s", conn.id, exc)
+                    failed_add = set(plan.push_add)
+                    failed_remove = set(plan.push_remove)
+
+                if push_enabled:
+                    new_baseline = compute_new_baseline(
+                        applied_local, failed_push_add=failed_add, failed_push_remove=failed_remove,
+                    )
+                else:
+                    failed_local = set(plan.add_local) - applied_local
+                    new_baseline = compute_pull_only_baseline(
+                        remote_by_key.keys(), failed_add_local=failed_local,
+                    )
+                await db.execute(
+                    update(MediaServerConnection)
+                    .where(MediaServerConnection.id == conn.id)
+                    .values(stremio_watchlist_synced_keys=new_baseline)
+                )
+                await db.commit()
+                stats = {
+                    "added": len(plan.add_local & applied_local),
+                    "removed": len(plan.remove_local),
+                    "pushed_added": len(plan.push_add) - len(failed_add),
+                    "pushed_removed": len(plan.push_remove) - len(failed_remove),
+                }
+                logger.info(
+                    "Stremio watchlist reconcile complete for connection %s: +%d/-%d on the watchlist, "
+                    "+%d/-%d in the Stremio library",
+                    conn.id, stats["added"], stats["removed"], stats["pushed_added"], stats["pushed_removed"],
+                )
+            except Exception as exc:
+                logger.warning("Stremio watchlist reconcile failed for connection %s: %s", conn.id, exc)
+                await db.rollback()
+    return stats
+
+
 async def _run_stremio_sync(
     user_id: int,
     job_id: int,
@@ -5934,7 +6230,7 @@ async def _run_stremio_sync(
                 scrobble_threshold=scrobble_threshold_for(conn),
                 failed_ids=lookup_failures,
             )
-            if not conn.sync_collection:
+            if not conn.sync_collection or _stremio_watchlist_mode(conn):
                 library_records = []
                 removed_ids = set()
             if not conn.sync_watched:
@@ -6100,7 +6396,7 @@ async def _run_stremio_sync(
 
             complete_snapshot_ids = (
                 {str(record["content_id"]) for record in library_records}
-                if complete_snapshot and conn.sync_collection
+                if complete_snapshot and conn.sync_collection and not _stremio_watchlist_mode(conn)
                 else None
             )
             removed_collected_ids = await _remove_stremio_collection_sources(
@@ -6115,6 +6411,14 @@ async def _run_stremio_sync(
             conn.stremio_pull_cursor_at = pull_started_at
             conn.stremio_full_sync_done = True
             conn.stremio_pending_pull_ids = pending_ids
+            if _stremio_watchlist_mode(conn):
+                # The library ↔ watchlist reconcile is the exception to the
+                # rule above, like the Plex one: it honors this connection's
+                # own push flag in both jobs. Commit first - it runs in its
+                # own session and writes this connection's row.
+                await db.commit()
+                watchlist_stats = await _reconcile_stremio_watchlist(user_id, conn.id, tmdb_api_key)
+                stats.update({f"watchlist_{name}": value for name, value in watchlist_stats.items()})
             warnings = await _stamp_matched_show_warnings(db, user_id, warnings)
             await db.execute(
                 update(SyncJob)
@@ -7178,7 +7482,7 @@ async def _push_stremio_connection(
     )
     all_library_records = (
         await _build_nuvio_library_items(db, user_id, api_key=api_key)
-        if conn.push_collection
+        if conn.push_collection and not _stremio_watchlist_mode(conn)
         else []
     )
     library_records = list(all_library_records)
@@ -7251,7 +7555,7 @@ async def _push_stremio_connection(
     previously_pushed_ids = set(conn.stremio_pushed_library_ids or [])
     removed_library_ids = (
         previously_pushed_ids - current_library_ids
-        if conn.push_collection and conn.stremio_pushed_library_ids is not None
+        if conn.push_collection and not _stremio_watchlist_mode(conn) and conn.stremio_pushed_library_ids is not None
         else set()
     )
     if target_ids is not None:
@@ -7439,7 +7743,7 @@ async def _push_stremio_connection(
                 changes[start : start + BATCH_SIZE],
             )
 
-    if conn.push_collection:
+    if conn.push_collection and not _stremio_watchlist_mode(conn):
         conn.stremio_pushed_library_ids = sorted(current_library_ids)
     return len(changes)
 
@@ -7554,6 +7858,8 @@ async def _run_full_push(user_id: int, connection_id: int, job_id: int, incremen
                 api_key = await _get_effective_tmdb_key(db, user_settings)
                 await db.execute(update(SyncJob).where(SyncJob.id == job_id).values(current_step="Pushing to Stremio"))
                 await db.commit()
+                if conn.stremio_push_watchlist:
+                    await _reconcile_stremio_watchlist(user_id, conn.id, api_key)
                 changed = await _push_stremio_connection(
                     db,
                     conn,

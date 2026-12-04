@@ -69,6 +69,14 @@ class MediaServerConnection(Base):
     # Unrelated to watchlist_synced_ids above (the Radarr/Sonarr request cache).
     plex_watchlist_synced_keys : Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
 
+    # Stremio library ↔ Scrob watchlist sync (Stremio connections only). While
+    # either is on, the library follows the watchlist instead of the
+    # collection: sync_collection / push_collection stop touching it.
+    stremio_sync_watchlist : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    stremio_push_watchlist : Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Same semantics as plex_watchlist_synced_keys.
+    stremio_watchlist_synced_keys : Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+
     # Plex per-play watch history backfill cursor (Plex connections only)
     plex_history_cursor_at : Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
@@ -96,4 +104,11 @@ class MediaServerConnection(Base):
             or self.push_playback
             or self.push_ratings
             or self.plex_push_watchlist
+            or self.stremio_push_watchlist
         )
+
+    @property
+    def stremio_watchlist_mode(self) -> bool:
+        """Whether the Stremio library is synced with the watchlist rather
+        than the collection."""
+        return self.type == "stremio" and bool(self.stremio_sync_watchlist or self.stremio_push_watchlist)

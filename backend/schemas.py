@@ -391,6 +391,8 @@ class MediaServerConnectionBase(BaseModel):
     watchlist_monitored_users: Optional[list[str]] = None
     plex_sync_watchlist: bool = False
     plex_push_watchlist: bool = False
+    stremio_sync_watchlist: bool = False
+    stremio_push_watchlist: bool = False
     plex_account_id: Optional[str] = None
     plex_machine_identifier: Optional[str] = None
 
@@ -423,6 +425,8 @@ class MediaServerConnectionUpdate(BaseModel):
     plex_sync_watchlist: Optional[bool] = None
     scrobble_percent: Optional[int] = Field(default=None, ge=1, le=100)
     plex_push_watchlist: Optional[bool] = None
+    stremio_sync_watchlist: Optional[bool] = None
+    stremio_push_watchlist: Optional[bool] = None
     # Stremio only; "" clears it. Validated in the route so a 400 never echoes it.
     stremio_poster_template: Optional[str] = None
 

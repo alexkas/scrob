@@ -722,6 +722,30 @@ async def create_connection(
     return conn
 
 
+_STREMIO_WATCHLIST_FLAGS = ("stremio_sync_watchlist", "stremio_push_watchlist")
+_STREMIO_COLLECTION_FLAGS = ("sync_collection", "push_collection")
+
+
+def _resolve_stremio_library_mode(conn, update_data: dict, requested: dict) -> None:
+    """The Stremio library follows either the collection or the watchlist,
+    never both: the two would fight over each item's `removed` flag. Whichever
+    side this request turns on wins and switches the other side off."""
+    watchlist_turned_on = any(requested.get(flag) for flag in _STREMIO_WATCHLIST_FLAGS)
+    collection_turned_on = any(requested.get(flag) for flag in _STREMIO_COLLECTION_FLAGS)
+    if collection_turned_on and not watchlist_turned_on:
+        for flag in _STREMIO_WATCHLIST_FLAGS:
+            update_data[flag] = False
+        return
+    watchlist_on = any(update_data.get(flag, getattr(conn, flag, False)) for flag in _STREMIO_WATCHLIST_FLAGS)
+    if watchlist_on:
+        for flag in _STREMIO_COLLECTION_FLAGS:
+            update_data[flag] = False
+        # The collection push's record of what it put in the library goes
+        # stale from here on. Forget it, so switching back starts additive
+        # instead of removing whatever the watchlist added meanwhile.
+        update_data["stremio_pushed_library_ids"] = None
+
+
 @router.patch("/connections/{connection_id}", response_model=schemas.MediaServerConnectionResponse)
 async def update_connection(
     connection_id: int,
@@ -765,7 +789,10 @@ async def update_connection(
         update_data["push_ratings"] = False
         update_data["push_playback"] = update_data.get("push_playback", conn.push_playback)
         update_data["push_collection"] = update_data.get("push_collection", conn.push_collection)
+        _resolve_stremio_library_mode(conn, update_data, body.model_dump(exclude_unset=True))
     else:
+        update_data.pop("stremio_sync_watchlist", None)
+        update_data.pop("stremio_push_watchlist", None)
         if "url" in update_data and update_data["url"]:
             update_data["url"] = await validate_service_url(
                 update_data["url"],
@@ -818,10 +845,12 @@ async def update_connection(
 
     # Re-enabling a watchlist sync direction starts from a clean bootstrap: a
     # baseline recorded under the old settings must not drive deletions.
-    for flag in ("plex_sync_watchlist", "plex_push_watchlist"):
-        if update_data.get(flag) and not getattr(conn, flag):
-            update_data["plex_watchlist_synced_keys"] = None
-            break
+    for flags, baseline_field in (
+        (("plex_sync_watchlist", "plex_push_watchlist"), "plex_watchlist_synced_keys"),
+        (("stremio_sync_watchlist", "stremio_push_watchlist"), "stremio_watchlist_synced_keys"),
+    ):
+        if any(update_data.get(flag) and not getattr(conn, flag, False) for flag in flags):
+            update_data[baseline_field] = None
 
     for field, value in update_data.items():
         setattr(conn, field, value)
@@ -1291,6 +1320,8 @@ async def poll_stremio_link(
         push_watched=body.push_watched,
         push_ratings=False,
         push_playback=body.push_playback,
+        stremio_sync_watchlist=False,
+        stremio_push_watchlist=False,
         auto_sync_interval=body.auto_sync_interval,
         auto_push_interval=body.auto_push_interval,
     )

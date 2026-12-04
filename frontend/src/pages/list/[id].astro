@@ -43,8 +43,8 @@ if (!list && !error) {
   return Astro.redirect("/lists");
 }
 
-// The Watchlist is shared with the services that sync it (Plex, Trakt, MDBList,
-// Simkl), so its owner is told which ones are on and in which direction.
+// The Watchlist is shared with the services that sync it (Plex, Stremio, Trakt,
+// MDBList, Simkl), so its owner is told which ones are on and in which direction.
 type WatchlistService = { name: string; sync: boolean; push: boolean };
 let watchlistServices: WatchlistService[] = [];
 let hasOldWatchlists = false;
@@ -57,6 +57,11 @@ if (list?.is_watchlist && list.is_owner && token) {
       name: plex.length > 1 ? `Plex (${c.name})` : "Plex",
       sync: !!c.plex_sync_watchlist,
       push: !!c.plex_push_watchlist,
+    })),
+    ...connections.filter((c) => c.type === "stremio").map((c) => ({
+      name: "Stremio",
+      sync: !!c.stremio_sync_watchlist,
+      push: !!c.stremio_push_watchlist,
     })),
     ...(settings?.trakt_connected ? [{ name: "Trakt", sync: !!settings.trakt_sync_lists, push: !!settings.trakt_push_lists }] : []),
     ...(settings?.mdblist_connected ? [{ name: "MDBList", sync: !!settings.mdblist_sync_watchlist, push: !!settings.mdblist_push_watchlist }] : []),

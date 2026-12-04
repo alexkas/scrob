@@ -222,6 +222,7 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
                           ...(conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? [] : [{ key: "sync_ratings", label: m.conn_ratings() }]),
                           { key: "sync_playback", label: conn.type === "nuvio" || conn.type === "stremio" || conn.type === "arvio" ? m.conn_playback_progress() : m.conn_playback_events() },
                           ...(conn.type === "plex" ? [{ key: "plex_sync_watchlist", label: m.conn_watchlist() }] : []),
+                          ...(conn.type === "stremio" ? [{ key: "stremio_sync_watchlist", label: m.conn_stremio_library_watchlist() }] : []),
                         ].map(({ key, label }) => (
                           <label class="flex items-center gap-3 cursor-pointer group">
                             <input type="checkbox" class="conn-pref-checkbox w-4 h-4 rounded cursor-pointer" data-conn-id={conn.id} data-pref={key} checked={conn[key as keyof typeof conn] !== false} />
@@ -230,6 +231,9 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
                         ))}
                         {(conn.type === "jellyfin" || conn.type === "emby" || conn.type === "plex") && (
                           <p class="text-xs text-zinc-500">{m.conn_sync_watched_hint()}</p>
+                        )}
+                        {conn.type === "stremio" && (
+                          <p class="text-xs text-zinc-500">{m.conn_stremio_library_watchlist_hint()}</p>
                         )}
                         <div class="flex items-center gap-3">
                           <button type="button" data-action="sync_connection" data-conn-id={conn.id} data-conn-type={conn.type} data-conn-name={conn.name}
@@ -255,6 +259,7 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
                           ...(conn.type === "nuvio" || conn.type === "stremio" || conn.type === "plex" ? [{ key: "push_playback", label: m.conn_playback_progress() }] : []),
                           ...(conn.type === "nuvio" || conn.type === "stremio" ? [] : [{ key: "push_ratings", label: m.conn_ratings() }]),
                           ...(conn.type === "plex" ? [{ key: "plex_push_watchlist", label: m.conn_watchlist() }] : []),
+                          ...(conn.type === "stremio" ? [{ key: "stremio_push_watchlist", label: m.conn_stremio_library_watchlist() }] : []),
                         ].map(({ key, label }) => (
                           <label class="flex items-center gap-3 cursor-pointer group">
                             <input type="checkbox" class="conn-pref-checkbox w-4 h-4 rounded cursor-pointer" data-conn-id={conn.id} data-pref={key} checked={!!conn[key as keyof typeof conn]} />
@@ -3735,6 +3740,7 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
               sync_ratings: m.conn_item_ratings(),
               sync_playback: m.conn_item_playback_events(),
               plex_sync_watchlist: m.conn_item_watchlist(),
+              stremio_sync_watchlist: m.conn_item_watchlist(),
             };
             const pulling: string[] = [];
             card?.querySelectorAll('.conn-pref-checkbox').forEach((el: any) => {
@@ -3765,6 +3771,7 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
               push_ratings: m.conn_item_ratings(),
               push_playback: m.conn_item_playback_progress(),
               plex_push_watchlist: m.conn_item_watchlist(),
+              stremio_push_watchlist: m.conn_item_watchlist(),
             };
             const pushing: string[] = [];
             card?.querySelectorAll('.conn-pref-checkbox').forEach((el: any) => {
@@ -4682,6 +4689,25 @@ const sonarrConfigured   = !!(settings.sonarr_url && settings.sonarr_token);
 
   function setupConnections() {
     const apiKey = (document.getElementById('scrob_api_key') as HTMLInputElement | null)?.value ?? '';
+
+    // A Stremio library follows either the collection or the watchlist,
+    // never both (the API enforces it too): ticking a watchlist box clears
+    // and locks the collection boxes on that card.
+    document.querySelectorAll('[data-connection-id]').forEach(card => {
+      const watchlistBoxes = [...card.querySelectorAll('.conn-pref-checkbox[data-pref="stremio_sync_watchlist"], .conn-pref-checkbox[data-pref="stremio_push_watchlist"]')] as HTMLInputElement[];
+      if (!watchlistBoxes.length) return;
+      const collectionBoxes = [...card.querySelectorAll('.conn-pref-checkbox[data-pref="sync_collection"], .conn-pref-checkbox[data-pref="push_collection"]')] as HTMLInputElement[];
+      const apply = () => {
+        const watchlistOn = watchlistBoxes.some(box => box.checked);
+        collectionBoxes.forEach(box => {
+          if (watchlistOn) box.checked = false;
+          box.disabled = watchlistOn;
+          box.closest('label')?.classList.toggle('opacity-50', watchlistOn);
+        });
+      };
+      watchlistBoxes.forEach(box => box.addEventListener('change', apply));
+      apply();
+    });
 
     // Set webhook URLs and wire copy buttons for all existing connection cards
     document.querySelectorAll('[data-connection-id]').forEach(card => {

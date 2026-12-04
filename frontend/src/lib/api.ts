@@ -598,6 +598,8 @@ export interface MediaServerConnection {
   stremio_poster_template?: string | null;
   plex_sync_watchlist?: boolean;
   plex_push_watchlist?: boolean;
+  stremio_sync_watchlist?: boolean;
+  stremio_push_watchlist?: boolean;
   created_at: string;
 }
 

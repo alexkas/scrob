@@ -1889,6 +1889,8 @@
   "conn_trakt_community_comments_hint": "Mostra os comentários públicos do Trakt (não os seus) nas páginas de filmes, séries, temporadas e episódios.",
   "conn_playback_events": "Eventos de reprodução",
   "conn_watchlist": "Watchlist",
+  "conn_stremio_library_watchlist": "Biblioteca ↔ watchlist",
+  "conn_stremio_library_watchlist_hint": "A biblioteca do Stremio segue a watchlist do Scrob em vez da coleção. Ativar isto desativa as caixas da coleção.",
   "conn_tmdb_required_for_sync": "O token de acesso de leitura do TMDB é necessário para sincronizar",
   "conn_pull_watched_ratings_from": "Receber de {name} o histórico de visualização e as classificações",
   "conn_sync_library_title": "Sincronizar a biblioteca do {service}, o estado de visualização e o progresso de reprodução",

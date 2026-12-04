@@ -111,6 +111,7 @@ async def reset_watchlist_baselines(db: AsyncSession, user_id: int) -> None:
     await db.execute(
         update(MediaServerConnection).where(MediaServerConnection.user_id == user_id).values(
             plex_watchlist_synced_keys=null(),
+            stremio_watchlist_synced_keys=null(),
         )
     )
 
